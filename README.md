@@ -1,10 +1,15 @@
 # markrush
 
-A blazing-fast, minimal CLI editor with VIM-inspired motions and real-time syntax highlighting.
+A blazing-fast, minimal CLI markdown editor and viewer with VIM-inspired motions and code colouring that does not
+give up when languages nest.
 
 **Features:**
 - ⚡ Builds in under 2 seconds
-- 🎨 Real-time syntax highlighting (Markdown, JavaScript, HTML, Bash)
+- 🎨 Code colours that follow nested languages: markdown → an html code block → `<script>` → JavaScript →
+  `/** jsDoc */` → `{TypeScript types}`, and `<style>` → CSS; also JSON, shell, Rust, C, Go, Python, WAT
+- 📖 A markdown viewer for the terminal (`-v`): wrapped paragraphs, nested lists, tables, quotes, coloured code
+  blocks, pictures drawn in half blocks (PNG, GIF)
+- 🌐 The smallest HTML (`--html`): code tokens as two-letter tags (`<rw>const</rw>`) and one small stylesheet
 - ⌨️ VIM-like keybindings (normal, insert, visual, command modes)
 - 📋 System clipboard integration
 - 🖱️ Mouse support
@@ -25,7 +30,14 @@ cargo build --release
 # Edit a file
 md-rush path/to/file.md
 
-# Print file with syntax highlighting
+# View markdown rendered in the terminal (pictures too)
+md-rush -v README.md
+md-rush -v notes.md --width 80 --page
+
+# The smallest HTML (--full: a whole page with the code colours)
+md-rush --html notes.md --full > notes.html
+
+# Print file as written, coloured
 md-rush -p file.md
 
 # Copy file to clipboard
@@ -67,12 +79,13 @@ md-rush
 - `:w` — Save file
 - `:q` — Quit
 - `:wq` — Save and quit
+- `:view` — The buffer rendered (in `less -R`, `q` comes back)
 - `u` — Undo
 
 ## Tech Stack
 
 - **Language**: Rust (core) + JavaScript (utilities)
-- **Syntax Highlighting**: Custom lightweight engine with language plugins
+- **Markdown and colours**: `src/md/`, a dependency-free Rust port of [spider-paint](https://github.com/Pengeszikra/Spider-Paint)'s `src/md` (the same tokens, HTML and terminal lines; `tests/parity.mjs` compares the two on spider-paint's files)
 - **Terminal**: ANSI escape codes (true-color support required)
 - **Input**: VIM-inspired keybindings with mouse support
 
@@ -80,12 +93,14 @@ md-rush
 
 ```
 src/
-├── main.rs              # Entry point & editor loop
-├── highlight-core.rs    # Syntax highlighting engine
+├── main.rs              # Command line & editor loop
 ├── struct.rs            # Data structures
 ├── ui/                  # Terminal UI rendering
-├── app/                 # Application state
-└── highlight/           # Language-specific highlighters
+├── app/                 # Editor state, keys, arguments
+└── md/
+    ├── highlight.rs     # Code colours: nested region lexers, the palette
+    ├── markdown.rs      # Markdown blocks -> HTML / terminal lines
+    └── image.rs         # PNG (own inflate) and GIF -> half-block lines
 ```
 
 ## Requirements
@@ -103,6 +118,10 @@ cargo run -- path/to/file.md
 
 # Build release
 cargo build --release
+
+# Tests, and the same output as spider-paint's markdown reader (needs node and a spider-paint checkout)
+cargo test
+node tests/parity.mjs ../spider-paint
 ```
 
 ## License

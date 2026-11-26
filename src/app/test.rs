@@ -2,7 +2,7 @@
 mod tests {
     use crate::app::editor::Editor;
     use crate::app::helpers::copy_file_and_preview;
-    use crate::highlight::{HighlighterEngine, REGISTRY, WindowReq, PluginId, Span, StyleId};
+    use crate::md::{spans, Span};
 
     #[test]
     fn append_to_line_end_enters_insert_and_moves_cursor() {
@@ -49,32 +49,35 @@ mod tests {
     fn html_comment_in_fence_is_comment() {
         let src = "```html\n<!-- x -->\n```";
         let spans = highlight(src);
-        assert!(spans.iter().any(|s| s.style == StyleId::Comment && &src[s.range.clone()] == "<!-- x -->"));
+        assert!(spans.iter().any(|s| s.style == "cm" && &src[s.range.clone()] == "<!-- x -->"));
     }
 
     #[test]
-    fn rust_macro_ident_is_keyword() {
-        let src = "```rust\nprint!()\n```";
+    fn rust_macro_is_a_call() {
+        let src = "```rust\nprint!()\nfn main() {}\n```";
         let spans = highlight(src);
-        assert!(spans.iter().any(|s| s.style == StyleId::Keyword && &src[s.range.clone()] == "print"));
+        assert!(spans.iter().any(|s| s.style == "fn" && &src[s.range.clone()] == "print!"));
+        assert!(spans.iter().any(|s| s.style == "rw" && &src[s.range.clone()] == "fn"));
     }
 
     #[test]
-    fn jsdoc_tag_is_keyword_inside_comment() {
+    fn jsdoc_inside_a_js_fence() {
         let src = "```js\n/** @type {number} */\n```";
         let spans = highlight(src);
-        assert!(spans.iter().any(|s| s.style == StyleId::Keyword && &src[s.range.clone()] == "@type"));
-        assert!(spans.iter().any(|s| s.style == StyleId::Comment));
+        assert!(spans.iter().any(|s| s.style == "jd" && &src[s.range.clone()] == "@type"));
+        assert!(spans.iter().any(|s| s.style == "ty" && &src[s.range.clone()] == "number"));
+        assert!(spans.iter().any(|s| s.style == "cm"));
+    }
+
+    #[test]
+    fn spans_are_byte_ranges() {
+        let src = "# Árvíztűrő\n\n`kód` és **fél**";
+        for s in highlight(src) {
+            assert!(src.is_char_boundary(s.range.start) && src.is_char_boundary(s.range.end));
+        }
     }
 
     fn highlight(src: &str) -> Vec<Span> {
-        let mut engine = HighlighterEngine::new(&REGISTRY, PluginId::Markdown);
-        let res = engine.highlight_window(
-            src,
-            WindowReq { start: 0, end: src.len() },
-            src.len().saturating_add(1024),
-            200_000,
-        );
-        res.spans
+        spans(src, "md")
     }
 }

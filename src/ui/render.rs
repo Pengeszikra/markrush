@@ -1,106 +1,23 @@
 use std::io::{self, Write};
 use std::ops::Range;
 
-use crate::highlight::{Span, StyleId};
+use crate::md::{highlight::color_of, Span};
 
-const HEADER_COLOR: &str = "\u{1b}[1;36m"; // bright cyan for headings
-const CODE_COLOR: &str = "\u{1b}[38;5;70m"; // soft green for code blocks
-const LINK_COLOR: &str = "\u{1b}[1;34m"; // bright blue for links
+// the editor colours the text as written, with the same palette as the rendered view (24-bit)
 const SEL_BG: &str = "\u{1b}[48;5;238m"; // dark grey selection background
 const RESET: &str = "\u{1b}[0m";
 
-const PUNCT_LOW_COLOR: &str = "\u{1b}[38;5;240m"; // low visibility punctuation
-const PUNCT_MID_COLOR: &str = "\u{1b}[38;5;247m"; // mid visibility punctuation
-const OP_COLOR: &str = "\u{1b}[1;37m"; // bright operator
-const KEYWORD_COLOR: &str = "\u{1b}[1;34m";
-const STRING_COLOR: &str = "\u{1b}[38;5;114m";
-const COMMENT_COLOR: &str = "\u{1b}[38;5;244m";
-const NUMBER_COLOR: &str = "\u{1b}[1;33m";
-const TAG_COLOR: &str = "\u{1b}[1;35m";
-const ATTR_VALUE_COLOR: &str = "\u{1b}[38;5;180m";
-const VAR_COLOR: &str = "\u{1b}[32m";
-
-pub fn style_color(style: StyleId) -> Option<&'static str> {
-    match style {
-        StyleId::MdHeading => Some(HEADER_COLOR),
-        StyleId::MdFence | StyleId::MdCodeSpan => Some(CODE_COLOR),
-
-        StyleId::Keyword => Some(KEYWORD_COLOR),
-        StyleId::String => Some(STRING_COLOR),
-        StyleId::Comment => Some(COMMENT_COLOR),
-        StyleId::Number => Some(NUMBER_COLOR),
-
-        StyleId::Tag | StyleId::AttrName => Some(TAG_COLOR),
-        StyleId::AttrValue => Some(ATTR_VALUE_COLOR),
-
-        StyleId::Var => Some(VAR_COLOR),
-
-        StyleId::Operator => Some(OP_COLOR),
-        StyleId::PunctLow => Some(PUNCT_LOW_COLOR),
-        StyleId::PunctMid => Some(PUNCT_MID_COLOR),
-
-        _ => None,
-    }
-}
-
-fn is_markdown_style(style: StyleId) -> bool {
-    matches!(style, StyleId::MdHeading | StyleId::MdFence | StyleId::MdCodeSpan)
-}
-
-fn color_links_into(out: &mut String, line: &str, base_color: Option<&str>) {
-    // Very small Markdown link highlighter: [text](url)
-    let bytes = line.as_bytes();
-    let mut idx = 0usize;
-
-    if let Some(color) = base_color {
-        out.push_str(color);
-    }
-
-    while idx < bytes.len() {
-        let rel_start = match line[idx..].find('[') {
-            Some(v) => v,
-            None => break,
-        };
-        let start = idx + rel_start;
-
-        // Find "]("
-        if let Some(rel_mid) = line[start..].find("](") {
-            let mid = start + rel_mid;
-
-            if let Some(rel_end) = line[mid + 2..].find(')') {
-                let end = mid + 2 + rel_end;
-
-                out.push_str(&line[idx..start]);
-
-                let link = &line[start..=end];
-                out.push_str(LINK_COLOR);
-                out.push_str(link);
-
-                if let Some(color) = base_color {
-                    out.push_str(color);
-                } else {
-                    out.push_str(RESET);
-                }
-
-                idx = end + 1;
-                continue;
-            }
-        }
-
-        out.push_str(&line[idx..=start]);
-        idx = start + 1;
-    }
-
-    if idx < bytes.len() {
-        out.push_str(&line[idx..]);
-    }
+pub fn style_color(style: &str) -> Option<String> {
+    let hex = color_of(style)?.trim_start_matches('#');
+    let v: Vec<u8> = (0..3).map(|k| u8::from_str_radix(&hex[k * 2..k * 2 + 2], 16).unwrap_or(0)).collect();
+    Some(format!("\u{1b}[{}38;2;{};{};{}m", if style == "hd" || style == "bd" { "1;" } else if style == "it" { "3;" } else { "" }, v[0], v[1], v[2]))
 }
 
 fn render_segment_into(
     out: &mut String,
     full_text: &str,
     range: Range<usize>,
-    style: StyleId,
+    style: &str,
     selection_abs: Option<(usize, usize)>,
 ) {
     let start = range.start;
@@ -111,21 +28,16 @@ fn render_segment_into(
     end = end.min(full_text.len());
 
     let base_color = style_color(style);
-    let use_links = is_markdown_style(style);
+    let base_color = base_color.as_deref();
 
     let write_plain = |out: &mut String, s: usize, e: usize| {
         if s >= e {
             return;
         }
-        let slice = &full_text[s..e];
-        if use_links {
-            color_links_into(out, slice, base_color);
-        } else {
-            if let Some(color) = base_color {
-                out.push_str(color);
-            }
-            out.push_str(slice);
+        if let Some(color) = base_color {
+            out.push_str(color);
         }
+        out.push_str(&full_text[s..e]);
         out.push_str(RESET);
     };
 
@@ -198,7 +110,7 @@ pub fn render_content_lines<W: Write>(
             let seg_end = sp.range.end.min(line_end);
 
             if pos < seg_start {
-                render_segment_into(&mut line_out, full_text, pos..seg_start, StyleId::Text, selection_abs);
+                render_segment_into(&mut line_out, full_text, pos..seg_start, "", selection_abs);
             }
 
             render_segment_into(
@@ -218,7 +130,7 @@ pub fn render_content_lines<W: Write>(
         }
 
         if pos < line_end {
-            render_segment_into(&mut line_out, full_text, pos..line_end, StyleId::Text, selection_abs);
+            render_segment_into(&mut line_out, full_text, pos..line_end, "", selection_abs);
         }
 
         line_out.push_str(RESET);

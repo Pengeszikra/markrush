@@ -3,7 +3,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::highlight::{HighlighterEngine, REGISTRY as NEW_REGISTRY, WindowReq, PluginId as NewPluginId};
+use crate::md;
 use crate::ui;
 use crate::r#struct::RESET;
 
@@ -84,22 +84,6 @@ pub fn read_terminal_size() -> Option<(usize, usize)> {
     None
 }
 
-pub fn select_plugin_for_path(path: &str) -> NewPluginId {
-    let ext = Path::new(path)
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase());
-
-    match ext.as_deref() {
-        Some("js") | Some("mjs") | Some("cjs") => NewPluginId::Js,
-        Some("html") | Some("htm") => NewPluginId::HtmlText,
-        Some("sh") | Some("bash") => NewPluginId::Bash,
-        Some("rs") => NewPluginId::Rust,
-        Some("rush") | Some("md") | Some("markdown") => NewPluginId::Markdown,
-        _ => NewPluginId::Markdown,
-    }
-}
-
 pub fn print_highlighted(path: &str) -> io::Result<()> {
     if !Path::new(path).exists() {
         return Err(io::Error::new(io::ErrorKind::NotFound, "file not found"));
@@ -116,15 +100,7 @@ pub fn print_highlighted(path: &str) -> io::Result<()> {
 
     let full_text = buffer.join("\n");
     let line_starts = compute_line_starts(&buffer);
-
-    let base_plugin = select_plugin_for_path(path);
-    let mut engine = HighlighterEngine::new(&NEW_REGISTRY, base_plugin);
-    let res = engine.highlight_window_full(
-        &full_text,
-        WindowReq { start: 0, end: full_text.len() },
-        full_text.len().saturating_add(1024),
-        200_000,
-    );
+    let spans = md::spans(&full_text, md::highlight::lang_of_path(path));
 
     let stdout = io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
@@ -134,7 +110,7 @@ pub fn print_highlighted(path: &str) -> io::Result<()> {
         &line_starts,
         0,
         buffer.len(),
-        &res.spans,
+        &spans,
         None,
         &mut writer,
     )?;

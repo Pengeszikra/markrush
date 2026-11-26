@@ -2,10 +2,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-use crate::highlight::{HighlighterEngine, REGISTRY as NEW_REGISTRY, WindowReq, PluginId as NewPluginId, Span as NewSpan};
-use crate::highlight_core::{Highlighter as OldHighlighter, REGISTRY as OLD_REGISTRY};
+use crate::md::{self, Span};
 use crate::ui;
-use crate::app::helpers::{compute_line_starts, copy_to_system, load_buffer, max_scroll, read_terminal_size, select_plugin_for_path};
+use crate::app::helpers::{compute_line_starts, copy_to_system, load_buffer, max_scroll, read_terminal_size};
 use crate::r#struct::{Key, Mode, RESET};
 
 #[derive(Clone)]
@@ -34,17 +33,11 @@ pub struct Editor {
     pub sel_start_row: usize,
     pub sel_start_col: usize,
 
-    #[allow(dead_code)]
-    pub highlighter: OldHighlighter<'static>,
-
-    pub highlight_engine: HighlighterEngine<'static>,
-    pub use_new_highlighter: bool,
-    pub last_new_span_count: usize,
-
-    #[allow(dead_code)]
-    pub base_plugin: NewPluginId,
-
-    pub last_new_spans: Vec<NewSpan>,
+    /// the language the buffer is coloured in (by the file's extension; markdown by default)
+    pub lang: &'static str,
+    /// the colours of the text last coloured (coloured again only when the text changed)
+    pub spans: Vec<Span>,
+    pub coloured: String,
 }
 
 impl Editor {
@@ -60,10 +53,7 @@ impl Editor {
             (vec![String::new()], None)
         };
 
-        let base_plugin = filename
-            .as_deref()
-            .map(select_plugin_for_path)
-            .unwrap_or(NewPluginId::Markdown);
+        let lang = filename.as_deref().map(md::highlight::lang_of_path).unwrap_or("md");
 
         Self {
             buffer,
@@ -83,13 +73,9 @@ impl Editor {
             sel_start_row: 0,
             sel_start_col: 0,
 
-            highlighter: OldHighlighter { registry: &OLD_REGISTRY },
-
-            highlight_engine: HighlighterEngine::new(&NEW_REGISTRY, base_plugin),
-            use_new_highlighter: true,
-            last_new_span_count: 0,
-            base_plugin,
-            last_new_spans: Vec::new(),
+            lang,
+            spans: Vec::new(),
+            coloured: String::new(),
         }
     }
 
@@ -142,35 +128,12 @@ impl Editor {
         self.screen_rows = rows.max(3);
     }
 
-    pub fn run_new_highlighter(&mut self, full_text: &str, line_starts: &[usize], content_rows: usize) {
-        if !self.use_new_highlighter {
-            return;
+    /// colour the text (all of it: a fence or a comment far above changes what is below)
+    pub fn colour(&mut self, full_text: &str) {
+        if self.coloured != full_text || self.spans.is_empty() && !full_text.is_empty() {
+            self.spans = md::spans(full_text, self.lang);
+            self.coloured = full_text.to_string();
         }
-        if self.buffer.is_empty() {
-            self.last_new_span_count = 0;
-            self.last_new_spans.clear();
-            return;
-        }
-
-        let start_line = self.scroll.min(self.buffer.len().saturating_sub(1));
-        let end_line = (self.scroll + content_rows.saturating_mul(3)).min(self.buffer.len().saturating_sub(1));
-
-        let window_start = *line_starts.get(start_line).unwrap_or(&0);
-        let window_end = if end_line + 1 < line_starts.len() {
-            line_starts[end_line + 1]
-        } else {
-            full_text.len()
-        };
-
-        let res = self.highlight_engine.highlight_window(
-            full_text,
-            WindowReq { start: window_start, end: window_end },
-            128 * 1024,
-            50_000,
-        );
-
-        self.last_new_span_count = res.spans.len();
-        self.last_new_spans = res.spans;
     }
 
     pub fn render(&mut self) {
@@ -192,12 +155,7 @@ impl Editor {
                 (start, end)
             });
 
-        if self.use_new_highlighter {
-            self.run_new_highlighter(&full_text, &line_starts, content_rows);
-        } else {
-            self.last_new_span_count = 0;
-            self.last_new_spans.clear();
-        }
+        self.colour(&full_text);
 
         let mut stdout = io::stdout();
         let _ = ui::render::render_content_lines(
@@ -206,7 +164,7 @@ impl Editor {
             &line_starts,
             self.scroll,
             content_rows,
-            &self.last_new_spans,
+            &self.spans,
             selection_abs,
             &mut stdout,
         );
@@ -231,13 +189,13 @@ impl Editor {
 
         let status_row = content_rows + 1;
         print!(
-            "\x1b[{};1H\x1b[2K\x1b[7m{} | {} | line {} col {} | spans {}{}\x1b[0m",
+            "\x1b[{};1H\x1b[2K\x1b[7m{} | {} | line {} col {} | {}{}\x1b[0m",
             status_row,
             mode_label,
             status_text,
             self.row + 1,
             self.col + 1,
-            self.last_new_span_count,
+            self.lang,
             if self.dirty { " [+]" } else { "" }
         );
 
@@ -412,6 +370,29 @@ impl Editor {
         self.status = "Pasted".to_string();
     }
 
+    /// :view: the buffer rendered (markdown: headings, lists, tables, coloured code blocks, pictures; code: one coloured
+    /// block) in `less -R`; q comes back to the editor
+    pub fn view(&mut self) {
+        let cols = read_terminal_size().map(|(_, c)| c).unwrap_or(100);
+        let name = self.filename.clone().unwrap_or_default();
+        let text = md::view(&self.buffer.join("\n"), &name, cols.min(120), true, self.screen_rows.saturating_sub(4).clamp(6, 20));
+        print!("\x1b[?1000l\x1b[?1006l\x1b[2J\x1b[H");
+        let _ = io::stdout().flush();
+        let shown = std::process::Command::new("less")
+            .args(["-R", "-+F"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                child.wait()
+            })
+            .is_ok();
+        print!("\x1b[?1000h\x1b[?1006h");
+        self.status = if shown { "back from :view".into() } else { "no less to show :view in".into() };
+    }
+
     pub fn apply_command(&mut self) -> bool {
         let cmd = self.command.trim().to_string();
         self.command.clear();
@@ -425,6 +406,7 @@ impl Editor {
                 return true;
             }
             "q!" => return true,
+            "view" | "v" => self.view(),
             "w" => {
                 if let Some(fname) = self.filename.clone() {
                     let content = self.buffer.join("\n");
